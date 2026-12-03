@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -374,6 +375,9 @@ class PublicCourseViewSet(
                 "-created_at",
             )
         )
+
+        if not settings.MARKETPLACE_SHOW_E2E_COURSES:
+            queryset = queryset.exclude(company__slug="e2e-test-academy")
 
         category = self.request.query_params.get(
             "category"

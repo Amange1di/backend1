@@ -28,6 +28,12 @@ DEBUG = (
     and VERCEL_ENV != "production"
 )
 
+# Synthetic courses are private unless deliberately enabled for local E2E runs.
+MARKETPLACE_SHOW_E2E_COURSES = (
+    DEBUG
+    and os.environ.get("MARKETPLACE_SHOW_E2E_COURSES", "false").strip().lower() == "true"
+)
+
 # Never silently run production with a predictable signing key.
 SECRET_KEY = os.environ.get("SECRET_KEY", "").strip()
 if not SECRET_KEY:
