@@ -1,14 +1,16 @@
 from calendar import monthrange
+from collections.abc import Mapping
 from datetime import date
 
 from django.db import models, transaction
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.generics import get_object_or_404
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
-from core.models import LeadAssignment, Student, TrialLead, User
+from core.models import Group, LeadAssignment, Student, TrialLead, User
 from core.permissions import IsCourseAdminOrManager
 
 from core.domains.students.serializers import StudentSerializer
@@ -173,33 +175,46 @@ class TrialLeadViewSet(viewsets.ModelViewSet):
         url_path="convert-to-student",
     )
     def convert_to_student(self, request, pk=None):
-        lead = self.get_object()
         user = request.user
-
         if user.role not in (
             User.Role.COMPANY_OWNER,
             User.Role.COURSE_ADMIN,
             User.Role.MANAGER,
         ):
-            raise PermissionDenied(
-                "trial_lead_manage_forbidden"
-            )
-
-        if lead.company != user.company:
-            raise PermissionDenied(
-                "trial_lead_company_forbidden"
-            )
-
-        if not (
-            lead.converted_to_student
-            or lead.status == TrialLead.Status.CONVERTED
-        ):
-            return Response(
-                {"detail": "trial_not_converted"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            raise PermissionDenied("trial_lead_manage_forbidden")
 
         with transaction.atomic():
+            lead = get_object_or_404(
+                self.get_queryset().select_related(None).select_for_update(), pk=pk,
+            )
+            self.check_object_permissions(request, lead)
+            if lead.company_id != user.company_id:
+                raise PermissionDenied("trial_lead_company_forbidden")
+
+            already_converted = lead.converted_to_student or lead.status == TrialLead.Status.CONVERTED
+            if not isinstance(request.data, Mapping):
+                return Response({"detail": "trial_group_required_when_converted"}, status=status.HTTP_400_BAD_REQUEST)
+            group_id = request.data.get("group_id")
+            group = lead.group_assigned
+            if group_id is not None:
+                if type(group_id) is not int or group_id <= 0:
+                    return Response({"detail": "trial_group_required_when_converted"}, status=status.HTTP_400_BAD_REQUEST)
+                if already_converted and group_id != lead.group_assigned_id:
+                    return Response({"detail": "trial_already_converted"}, status=status.HTTP_409_CONFLICT)
+                if not already_converted and (lead.status != TrialLead.Status.ATTENDED or not lead.trial_date):
+                    return Response({"detail": "trial_attendance_required"}, status=status.HTTP_400_BAD_REQUEST)
+                group = Group.objects.filter(
+                    pk=group_id,
+                    company_id=lead.company_id,
+                    branch_id=lead.branch_id,
+                    archived_at__isnull=True,
+                    status=Group.Status.ACTIVE,
+                ).first()
+                if not group or not lead.branch_id:
+                    return Response({"detail": "trial_group_unavailable"}, status=status.HTTP_400_BAD_REQUEST)
+            elif not already_converted:
+                return Response({"detail": "trial_not_converted"}, status=status.HTTP_400_BAD_REQUEST)
+
             normalized_phone = normalize_phone(
                 lead.phone or ""
             )
@@ -217,8 +232,6 @@ class TrialLeadViewSet(viewsets.ModelViewSet):
                         existing_student = student
                         break
 
-            group = lead.group_assigned
-
             if existing_student:
                 if group:
                     existing_student.groups.add(group)
@@ -235,11 +248,13 @@ class TrialLeadViewSet(viewsets.ModelViewSet):
                 lead.converted_to_student = True
                 lead.status = TrialLead.Status.CONVERTED
                 lead.trial_attended = True
+                lead.group_assigned = group
                 lead.save(
                     update_fields=[
                         "converted_to_student",
                         "status",
                         "trial_attended",
+                        "group_assigned",
                     ]
                 )
 
@@ -311,11 +326,13 @@ class TrialLeadViewSet(viewsets.ModelViewSet):
             lead.converted_to_student = True
             lead.status = TrialLead.Status.CONVERTED
             lead.trial_attended = True
+            lead.group_assigned = group
             lead.save(
                 update_fields=[
                     "converted_to_student",
                     "status",
                     "trial_attended",
+                    "group_assigned",
                 ]
             )
 
